@@ -8,17 +8,30 @@ A hyper-optimized, header-only, cache-isolated hybrid spin-semaphore lock design
 
 `hybrid-lock` is engineered to bridge the performance gap between raw user-space spinning and operating system synchronization primitives. Traditional mutexes drop threads to sleep too early, introducing devastating context-switch penalties for short-lived critical sections. Conversely, naive spinlocks thrash the hardware system bus under heavy contention.
 
-This library delivers an elegant, single-word state engine that natively optimizes for both extremes: resolving low-contention encounters instantly in user-space, while dynamically dampening execution loops as concurrency spikes to protect hardware cache lines.
+This library resolves low-contention encounters in user-space and uses
+adaptive OS parking under contention. Apple arm64 delegates that policy to
+Darwin's native unfair lock; other targets use a single-word state engine and
+dynamically damp execution loops as concurrency spikes.
 
 ---
 
 ## Key Features
 
 * **Header-Only Layout:** Declared entirely as `static inline` primitives, granting the compiler full visibility to fuse locking operations directly into surrounding code, eliminating function-call overhead.
-* **Single-Word State Machine:** Uses a single `_Atomic int` to simultaneously track lock acquisition and active waiter counts, maximizing register efficiency.
-* **Queue-Aware Spin Truncation (Self-Dampening):** Threads spinning in user-space monitor the global state. The exact microsecond a trailing thread drops to an OS sleep and increments the waiter count, all other spinning threads instantly abort their loops to prevent system-bus thrashing.
-* **Hardware Cache Isolation:** Explicitly padded to 64-byte alignments (`__attribute__((aligned(64)))`) to guarantee that the atomic variables sit completely isolated on their own L1/L2 cache lines, eliminating performance-killing False Sharing.
-* **Cross-Platform Portability:** Automatically adapts to host environments, utilizing Grand Central Dispatch semaphores on Apple Darwin, POSIX semaphores on Linux, and optimizing hardware spin hints across x86 (`PAUSE`), ARM (`YIELD`), and WebAssembly sandboxes.
+* **Apple Silicon Native Backend:** On 64-bit Apple arm64, uses
+  Darwin's adaptive `os_unfair_lock` parking engine. Other targets retain the
+  single-atomic spin/semaphore state machine.
+* **Queue-Aware Spin Truncation (Fallback Backend):** Threads spinning in
+  user-space monitor the global state. Once a thread enters the OS queue, the
+  remaining spinners abort their loops to prevent system-bus thrashing.
+* **Hardware Cache Isolation:** Apple arm64 lock objects use 128-byte
+  alignment, matching the platform's cache-line geometry; other targets retain
+  64-byte isolation.
+* **Cross-Platform Portability:** Automatically adapts to host environments,
+  utilizing the Darwin unfair-lock engine on Apple silicon, Grand Central
+  Dispatch semaphores on Intel macOS, POSIX semaphores on Linux, and optimized
+  hardware spin hints across x86 (`PAUSE`), ARM (`YIELD`), and WebAssembly
+  sandboxes.
 
 ---
 
@@ -30,7 +43,7 @@ All synchronization operations are atomic, branchless on fast-paths, and fully t
 | :--- | :--- | :--- |
 | `void hybrid_initial(struct hybrid* lock)` | Bounded O(1) | Initializes the lock state word and constructs the underlying OS backplane primitive. |
 | `int hybrid_try(struct hybrid* lock)` | Strict Non-Blocking O(1) | Attempts a single atomic acquisition. Returns 1 on success, or 0 immediately if the lock is held or contended. |
-| `void hybrid_lock(struct hybrid* lock, int spin)` | Adaptive / Bounded O(log n) | Secures the lock. Spins in user-space for up to `spin` iterations, gracefully falling back to an OS sleep if the threshold expires or a queue forms. |
+| `void hybrid_lock(struct hybrid* lock, int spin)` | Adaptive / bounded | Secures the lock. Fallback backends spin for up to `spin` iterations; Apple arm64 delegates the adaptive policy to `os_unfair_lock`. |
 | `void hybrid_unlock(struct hybrid* lock)` | Fast-Path O(1) | Relinquishes the lock, executing a lightweight user-space release or signaling the OS semaphore if waiters are detected. |
 
 ---
@@ -55,6 +68,12 @@ When multiple threads concurrently storm the lock, the state shifts dynamically:
 2. **Spin-Phase:** Thread B arrives, fails the fast path, and enters the `do-while` spin loop.
 3. **Truncation Trigger:** Thread B exhausts its spin counter and commits to a kernel sleep, invoking `atomic_fetch_add` to bump `wait` to 2.
 4. **Self-Dampening Cascade:** Threads C and D, still spinning in user space, read `wait == 2` on their next evaluation loop. They instantly break out of their spins and drop to the OS queue without executing any further atomic calculations.
+
+On 64-bit Apple arm64, the public API is backed by `os_unfair_lock` instead of
+this spin/semaphore state machine. Darwin owns the adaptive spinning and
+parking policy; the `spin` argument remains accepted for source compatibility
+but is not used on that backend. Apple arm64 lock objects are isolated on
+128-byte cache-line boundaries.
 
 ---
 
@@ -95,6 +114,10 @@ When targeting Linux, ensure your toolchain links against the POSIX threads and 
 ```bash
 gcc -O3 -Wall main.c -o main -lpthread
 ```
+
+On macOS, the Makefile selects the hardware architecture (`hw.machine`) rather
+than the architecture of a possible Rosetta shell and enables `-mcpu=native`
+for Apple arm64 builds.
 
 When targeting WebAssembly, the library automatically translates hardware hints into standard web-safe constraints, ensuring compile-time compatibility out-of-the-box.
 

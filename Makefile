@@ -12,6 +12,18 @@ CC ?= gcc
 # -I./include: Expose the header-only directory to the compiler
 CFLAGS += -O3 -Wall -Wextra -std=c11 -I./include
 
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+    ifeq ($(origin CC),default)
+        CC := xcrun --sdk macosx clang
+    endif
+    HW_MACHINE := $(shell sysctl -n hw.machine 2>/dev/null)
+    CFLAGS += -arch $(HW_MACHINE)
+    ifeq ($(HW_MACHINE),arm64)
+        CFLAGS += -mcpu=native
+    endif
+endif
+
 # Linker flags
 # -lpthread: Required for multi-threaded execution on Linux systems
 LDFLAGS += -lpthread

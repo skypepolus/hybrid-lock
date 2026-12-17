@@ -39,6 +39,16 @@ int main(void) {
     
     printf("[+] Initializing portable hybrid lock...\n");
     hybrid_initial(&shared_lock);
+    if (!hybrid_try(&shared_lock)) {
+        fprintf(stderr, "[-] Initial try-lock failed.\n");
+        return EXIT_FAILURE;
+    }
+    if (hybrid_try(&shared_lock)) {
+        fprintf(stderr, "[-] Contended try-lock unexpectedly succeeded.\n");
+        hybrid_unlock(&shared_lock);
+        return EXIT_FAILURE;
+    }
+    hybrid_unlock(&shared_lock);
     
     printf("[+] Spawning %d threads competing for %d iterations each...\n", 
            THREAD_COUNT, ITERATIONS_PER_THREAD);
